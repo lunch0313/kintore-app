@@ -126,9 +126,34 @@ const E = (() => {
     return {W, i, over, now, best, rows, target:t, forecast:over?best:rows[W-1].T, judge:judge(g,now,left), reached:best>=t*.995};
   }
 
+  /* ---- ざっくりした目標 → 中身。plan の goal がある計画だけに使う（ない計画は以前のまま） ----
+     full：1部位の週セット数。big の10と、strong の「重め・2〜3セット・週2回以上」は ACSM 2026。
+     health の8〜12回は厚生労働省のガイド2023。ほかの値と、腕・腹を6割にする配分は、このアプリの設定 */
+  const GOAL={
+    big:{name:'筋肉を大きくしたい',aim:'size',full:10,reps:[8,12],like:['bench','incdb','lat','row','squat','legp','rdl','pushup','bulg','dbrow','dbfloor','goblet','dbrdl']},
+    strong:{name:'力を強くしたい',aim:'power',full:6,reps:[8,12],like:['bench','squat','dead','ohp','row','pushup','pullup','bulg','dbrow','dbfloor','goblet','dbrdl']},
+    lean:{name:'体を引き締めたい',aim:'tone',full:8,reps:[10,15],like:['chestp','legp','lat','srow','shp','rdl','pushup','bsq','bulg','dbrow','goblet','dbrdl']},
+    health:{name:'健康のために続けたい',aim:'tone',full:4,reps:[8,12],like:['chestp','legp','lat','srow','shp','legc','pushup','bsq','hip','dbrow','goblet']},
+  };
+  const goalOf=g=>GOAL[g?.goal]||null, SMALL=[3,4,7];
+  // 回数の幅。力を強くする目標では、複数の部位を使う種目だけ重めにする（最大の約8割は9回前後が限界：Nuzzo 2024）
+  const range=(x,g)=>{ const G=goalOf(g); return g.goal==='strong'&&x.m[1].length ? (g.level==='new'?[6,8]:[4,6]) : G.reps; };
+  const capOf=g=>Math.floor(g.mins/3)*g.days;
+  // はじめての人は少なめから増やす。力の目標は週2回ずつ行うため最初から同じ量。日数が多いときは1日が3種目ほどになる量を下限にする
+  const rampOf=(g,j)=>{ const F=goalOf(g).full, r=g.level==='new'&&g.goal!=='strong'?Math.min(F,Math.max(4,Math.round(F*.6))+2*Math.floor((j-1)/2)):F; return Math.max(r,Math.min(10,Math.round(1.85*g.days))); };
+  // 時間内に入る量に合わせて、各部位の目安を同じ割合で下げる（1セットで平均1.4部位分と見積もる）
+  function goalNeeds(g,j,share=1) {
+    const f=g.f||[], R=rampOf(g,j), w=M.map((_,i)=>f.includes(i)?1.5:SMALL.includes(i)?.6:1), k=capOf(g)*1.4/w.reduce((a,b)=>a+b,0);
+    return M.map((_,i)=>Math.max(2,Math.round(Math.min((f.includes(i)?R+2:R*(SMALL.includes(i)?.6:1))*share, k*w[i]))));
+  }
+  // 目安の量に届く、いちばん少ない日数。届かなければ null
+  const enough=(g,d)=>capOf({...g,days:d})*1.4/M.reduce((a,_,i)=>a+((g.f||[]).includes(i)?1.5:SMALL.includes(i)?.6:1),0)>=goalOf(g).full*.95;
+  const fullDays=g=>[1,2,3,4,5].find(d=>enough(g,d))||null;
+
   // 週の部位別の必要セット数
   const REST=4, FOCUS=10;   // REST は研究の値ではなく、このアプリの仮の設定
   function needs(g, j=1, ph='', share=1) {
+    if (goalOf(g)) return goalNeeds(g,j,share).map(n=>ph==='軽めの週'?Math.ceil(n/2):n);
     const main=isLift(g)?ex(g.ex).m[0]:[], f=[...(g.f||[]),...(isLift(g)&&g.aim==='size'?main:[])];
     const ramp=g.level==='new'?Math.min(FOCUS,6+2*Math.floor((j-1)/2)):FOCUS;
     return M.map((_,i)=>{ const n=Math.ceil((f.includes(i)?ramp:REST)*share); return ph==='軽めの週'?Math.ceil(n/2):n; });
@@ -140,31 +165,37 @@ const E = (() => {
   const credit=(x,n,got)=>{ x.m[0].forEach(m=>got[m]+=n); x.m[1].forEach(m=>got[m]+=n/2); };
 
   // 1週間分の割り振り：不足をいちばん減らす「種目×日」を順に選ぶ
-  function week(place, plan, today=ymd(), check={}) {
-    const g=plan[place], wk=weekOf(g,today), D=g.days, tired=check.fatigue==='tired', rest=(check.rest||[]);
+  function week(place, plan, today=ymd(), check={}, split=true) {
+    const g=plan[place], G=goalOf(g), like=G?G.like:[], wk=weekOf(g,today), D=g.days, tired=check.fatigue==='tired', rest=(check.rest||[]);
     const o=plan[place==='gym'?'home':'gym'], share=o?D/(D+o.days):1, focus=[...(g.f||[]),...(isLift(g)&&g.aim==='size'?ex(g.ex).m[0]:[])]; // ジムと家の両方でやるなら、回数の割合で分け合う
     const need=needs(g,wk.j,wk.ph,share).map((n,m)=>rest.includes(m)?0:tired?Math.ceil(n*.7):n), want=need.slice();
     const off=plan.gymOff||[], ok=x=>x.place===place && !(x.eq&&off.includes(x.eq)) && (!x.need||(plan.equip||[]).includes(x.need)) && !x.m.flat().some(m=>rest.includes(m)); // 休ませる部位は補助で使う種目も外す
     const main=isLift(g)?ex(g.ex):null, mainOk=!!main&&ok(main), got=M.map(()=>0), cap=Math.floor(g.mins/3), days=Array.from({length:D},()=>[]), load=days.map(()=>0);
+    // 週4回以上は上半身と下半身の日を分け、同じところが続かないようにする（5回目は全身）
+    const parts=G&&split&&D>=4?[0,1,0,1,2]:null, fits=(x,d)=>!parts||parts[d]===2||x.m[0].every(m=>m>=5)===(parts[d]===1);
     const put=(x,d,n,o={})=>{ days[d].push({ex:x.id,n,...o}); load[d]+=n; credit(x,n,got); };
-    if (mainOk) ({1:[0],2:[0,1],3:[0,2],4:[0,2],5:[0,3]})[D].forEach((d,k)=>put(main,d,wk.ph==='測定'&&!k?1:wk.ph==='軽めの週'||tired?2:SETS[g.aim],{main:true,light:k>0}));
+    if (mainOk) (parts?(main.m[0].every(m=>m>=5)?[1,3]:[0,2]):({1:[0],2:[0,1],3:[0,2],4:[0,2],5:[0,3]})[D]).forEach((d,k)=>put(main,d,wk.ph==='測定'&&!k?1:wk.ph==='軽めの週'||tired?2:SETS[g.aim],{main:true,light:k>0}));
     const pool=X.filter(x=>ok(x)&&x!==main), tot={};
     for (let guard=0;guard<60;guard++) {
       let b=null, bs=.01;
       for (const x of pool) for (let d=0;d<D;d++) for (const n of [3,2]) {
-        if (load[d]+n>cap || days[d].some(a=>a.ex===x.id) || (tot[x.id]||0)+n>8) continue;
+        if (load[d]+n>cap || days[d].some(a=>a.ex===x.id) || (tot[x.id]||0)+n>8 || G&&x.id==='dead'&&(g.goal!=='strong'||tot.dead)) continue; // 床から引くデッドリフトは、力の目標のときだけ週1回
+        if (!fits(x,d)) continue;
         let v=0, waste=0; const pr=m=>focus.includes(m)?1.6:1;
         for (const m of x.m[0]) { const lack=Math.max(0,want[m]-got[m]); v+=Math.min(n,lack)*pr(m); waste+=Math.max(0,n-lack); }
         for (const m of x.m[1]) v+=Math.min(n/2,Math.max(0,want[m]-got[m]))*.7*pr(m);
         if (v<=.4) continue;
         const again=days[d].some(a=>ex(a.ex,place).m[0].some(m=>x.m[0].includes(m)))?.8:0;
-        const s=v-waste*.35-again-load[d]*.05-(tot[x.id]?.3:0)+(x.need?.2:0)+(n===3?.1:0);
+        const s=v-waste*.35-again-load[d]*.05-(tot[x.id]?.3:0)+(x.need?.2:0)+(n===3?.1:0)+(G?(like.includes(x.id)?.7:0)-(x.id==='dead'?2.2:0)+(g.goal==='strong'&&tot[x.id]?.8:0):0);
         if (s>bs) { bs=s; b=[x,d,n]; }
       }
       if (!b) break; put(...b); tot[b[0].id]=(tot[b[0].id]||0)+b[2];
     }
     // あと1セットで届く部位は、組んだ種目のセットを増やす
     for (let k=0;k<20;k++) { let b=null,bs=.4; days.forEach((l,d)=>{ if (load[d]<cap) for (const a of l) { if (a.main||a.n>=4) continue; const x=ex(a.ex,place), v=x.m[0].reduce((z,m)=>z+Math.min(1,Math.max(0,want[m]-got[m]))-(got[m]>=want[m]?.3:0),0); if (v>bs) { bs=v; b=[a,d,x]; } } }); if (!b) break; b[0].n++; load[b[1]]++; credit(b[2],1,got); }
+    if (parts && days.some(l=>!l.length)) return week(place,plan,today,check,false); // 道具や休ませる部位のせいで空の日ができたら、分けずに組む
+    // 大きい種目を先、腕と腹を後に
+    if (G) for (const l of days) l.sort((a,b)=>{ const o=a=>{ const x=ex(a.ex,place); return a.main?-1:x.m[0].includes(7)?4:x.m[0].some(m=>SMALL.includes(m))?3:x.m[1].length?(like.includes(x.id)?0:1):2; }; return o(a)-o(b); });
     // 入れ替えた種目を反映
     const sw=plan.swaps||{}; for (const d of days) for (const a of d) { const t=sw[a.ex]; if (!a.main && t && byId[t] && ok(byId[t]) && !d.some(z=>z.ex===t)) { a.from=a.ex; a.ex=t; } }
     const real=M.map(()=>0); for (const d of days) for (const a of d) credit(ex(a.ex,place),a.n,real);
@@ -207,11 +238,16 @@ const E = (() => {
   // 期間内に実際にこなした部位別セット数
   const doneSets=(logs,from,to='9999')=>{ const got=M.map(()=>0); for (const l of logs) if (l.date>=from&&l.date<=to) for (const i of l.items) credit(ex(i.ex,l.place,i.k),i.sets.length,got); return got; };
 
+  const EASY={pullup:3,pike:5,narrow:5};
+  // はじめての種目の重さ探し（このアプリの設定）：余裕なら脚は約4割、ほかは約2割重く。限界なら約1割軽く
+  const heavier=(x,w)=>Math.max(w+x.step,down(w*(x.m[0].some(m=>m===5||m===6)&&!x.bar?1.4:1.2),x.step));
+  const tune=(x,w,rir)=>rir>=4?heavier(x,w):rir===0?Math.max(Math.min(w,x.bar?20:x.step),Math.min(w-x.step,down(w*.9,x.step))):w;
+
   // 補助種目：上限回数を余力ありで2回続けて達成したら重くする（ACSMの「2回続けて」の考え方）
   function sub(x, g, logs, ns=3) {
-    const top=x.k==='s'?45 : {power:10,size:12,tone:15}[g?.aim]||12, low=top-(x.k==='s'?15:4);
+    const G=goalOf(g), rg=G&&x.k!=='s'?range(x,g):null, top=rg?rg[1]:x.k==='s'?45 : {power:10,size:12,tone:15}[g?.aim]||12, low=rg?rg[0]:top-(x.k==='s'?15:4);
     const last=lastOf(x.id,logs);
-    let w=x.k==='w'?(x.bar?20:x.eq==='ダンベル'||x.need==='db'?(x.p==='shoulder'||x.p==='arm'?2:6):10):0, r=x.k==='r'?10:low, note='初めての種目。軽めから試して調整';
+    let w=x.k==='w'?(x.bar?20:x.eq==='ダンベル'||x.need==='db'?(x.p==='shoulder'||x.p==='arm'?2:6):10):0, r=x.k==='r'?(G?EASY[x.id]||low:10):low, note=x.k==='w'?'はじめての種目です。軽めから始めて、感想に合わせて重さを決めます':'はじめての種目です。できる回数で大丈夫です';
     if (last) {
       const s=last.sets, mn=Math.min(...s.map(a=>+a.r)); w=Math.max(...s.map(a=>+a.w||0)); r=mn;
       const good=(last.rir??2)>=2;
@@ -220,13 +256,15 @@ const E = (() => {
       // 同じ重さで2回続けて限界、回数も増えていないなら1割ほど軽くする（このアプリの設定）
       const stuck=x.k==='w'&&last.rir===0&&prev?.rir===0&&w>x.step&&Math.max(...prev.sets.map(a=>+a.w||0))===w&&Math.min(...prev.sets.map(a=>+a.r))>=mn;
       if (stuck) { w=Math.min(w-x.step,down(w*.9,x.step)); r=low; note='2回続けて限界だったので、少し軽く'; }
+      // まだ1回しかやっておらず余裕があった種目は、合う重さに早く近づける
+      else if (x.k==='w' && last.rir>=4 && !prev && mn>=low) { w=heavier(x,w); r=low; note='前回は余裕があったので重く'; }
       else if (x.k==='w' && good && mn>=top && !clear(prev)) { r=top; note='もう一度この内容をこなせたら増量'; }
       else if (x.k==='w' && good && mn>=top) { w+=x.step; r=low; note='2回続けて達成：'+x.step+'kg増'; }
       else if (good) { const up=x.k==='s'?5:last.rir>=4?(x.k==='r'?3:Math.min(2,top-mn)):1; r=x.k==='w'?Math.min(top,mn+up):mn+up; note='前回より'+up+(x.k==='s'?'秒':'回')+'多く'; }
       else note='前回と同じ内容で余裕を作る';
       if (x.k==='w') r=Math.min(top,Math.max(1,r));
     }
-    return {ex:x.id,k:x.k,rir:2,note,sets:Array.from({length:ns},()=>({w,r,ok:false}))};
+    return {ex:x.id,k:x.k,rir:2,note,...(!last&&x.k==='w'?{first:true}:{}),sets:Array.from({length:ns},()=>({w,r,ok:false}))};
   }
   const lastOf = (id,logs) => { for (const l of [...logs].sort((a,b)=>b.date<a.date?-1:b.date>a.date?1:(b.at||0)-(a.at||0))) { const it=l.items.find(i=>i.ex===id); if (it?.sets.length) return {...it,date:l.date}; } };
 
@@ -315,6 +353,6 @@ const E = (() => {
     for (const p of [20,15,10,5,2.5,1.25]) while (s>=p-1e-6) { out.push(p); s-=p; }
     return {out, rest:s*2};
   }
-  return {GAP,gaps,runMet,runKcal,liftKcal,warm,streak,M,GYM,isLift,weekOf,week,dayMenu,needs,doneSets,ageOf,bmi,food,trend,review,X,byId,GOALS,custom,ex,ymd,date,add,diff,est,bestOf,curMax,tgtMax,weeks,judge,schedule,menu,sub,lastOf,plates,prescribe,limit};
+  return {GOAL,goalOf,range,rampOf,enough,fullDays,tune,GAP,gaps,runMet,runKcal,liftKcal,warm,streak,M,GYM,isLift,weekOf,week,dayMenu,needs,doneSets,ageOf,bmi,food,trend,review,X,byId,GOALS,custom,ex,ymd,date,add,diff,est,bestOf,curMax,tgtMax,weeks,judge,schedule,menu,sub,lastOf,plates,prescribe,limit};
 })();
 if (typeof module!=='undefined') module.exports=E;
